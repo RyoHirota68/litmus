@@ -9,12 +9,14 @@ on:
     branches: ["xcmutate-measure-*"]
 jobs:
   measure:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 340
     steps:
       - uses: actions/checkout@v5
       - name: Read the runs
         run: |
+          # The newest Xcode of the image
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$xcode"; xcodebuild -version; sw_vers
           echo "RUNS=$(sed -n 1p xcmutate-measure.txt)" >> "$GITHUB_ENV"
           echo "EXTRA=$(sed -n 2p xcmutate-measure.txt)" >> "$GITHUB_ENV"
       - name: "Build each xcmutate (debug builds: the test switch of the pause rule is only in those)"
