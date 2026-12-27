@@ -1,0 +1,56 @@
+name: xcmutate measurement
+# Added on measurement branches of a fork only (the default branch is not changed). Runs builds of xcmutate on
+# bench/Transit one after another on the same runner and simulator, and uploads the reports. Nothing is sent to the
+# upstream repository. A push to a branch xcmutate-measure-<name> starts it; the branch's file xcmutate-measure.txt
+# names the runs: its first line the runs, space-separated, each <xcmutate SHA>[:<XCMUTATE_TEST_SHARING_PAUSE>[:<--select-tests value>]],
+# in this order; its second line, if any, more run options for every run.
+on:
+  push:
+    branches: ["xcmutate-measure-*"]
+jobs:
+  measure:
+    runs-on: macos-26
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read the runs
+        run: |
+          echo "RUNS=$(sed -n 1p xcmutate-measure.txt)" >> "$GITHUB_ENV"
+          echo "EXTRA=$(sed -n 2p xcmutate-measure.txt)" >> "$GITHUB_ENV"
+      - name: "Build each xcmutate (debug builds: the test switch of the pause rule is only in those)"
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          for entry in $RUNS; do
+            ref="${entry%%:*}"
+            [[ -x "$RUNNER_TEMP/bin/$ref/xcmutate" ]] && continue
+            rm -rf "$RUNNER_TEMP/src" && git clone -q https://github.com/RyoHirota68/xcmutate "$RUNNER_TEMP/src"
+            git -C "$RUNNER_TEMP/src" checkout -q "$ref"
+            (cd "$RUNNER_TEMP/src" && swift build --product xcmutate)
+            mkdir -p "$RUNNER_TEMP/bin/$ref" && cp "$RUNNER_TEMP/src/.build/debug/xcmutate" "$RUNNER_TEMP/bin/$ref/"
+            echo "$ref = $(git -C "$RUNNER_TEMP/src" rev-parse HEAD)" | tee -a "$RUNNER_TEMP/builds.txt"
+          done
+      - name: Simulator
+        run: |
+          # A device the runner image already has, of the newest iOS runtime (a new device type may not run on it)
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; k=sorted([k for k in d if ".iOS-" in k and any("iPhone" in x["name"] for x in d[k])], key=lambda k: [int(p) for p in k.split(".iOS-")[1].split("-")])[-1]; print([x["udid"] for x in d[k] if "iPhone" in x["name"]][0])')
+          xcrun simctl boot "$udid" && xcrun simctl bootstatus "$udid"
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+      - name: Runs
+        run: |
+          mkdir -p "$RUNNER_TEMP/runs" && cp "$RUNNER_TEMP/builds.txt" "$RUNNER_TEMP/runs/"
+          n=0
+          for entry in $RUNS; do
+            IFS=: read -r ref scope select <<< "$entry"
+            n=$((n+1)); out="$RUNNER_TEMP/runs/$n-${ref:0:12}${scope:+-$scope}${select:+-$select}"; mkdir -p "$out"
+            start=$(date +%s); rc=0
+            (cd bench/Transit && XCMUTATE_TEST_SHARING_PAUSE="$scope" "$RUNNER_TEMP/bin/$ref/xcmutate" run --workspace Transit.xcworkspace \
+              --scheme Transit --destination "id=$UDID" --json-output "$out/xcmutate.json" --work-dir "$RUNNER_TEMP/work-$n" \
+              ${select:+--select-tests "$select"} $EXTRA) > "$out/run.log" 2>&1 || rc=$?
+            echo "$n $entry exit $rc $(( $(date +%s) - start ))s" | tee -a "$RUNNER_TEMP/runs/summary.txt"
+            rm -rf "$RUNNER_TEMP/work-$n"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runs
+          path: ${{ runner.temp }}/runs
